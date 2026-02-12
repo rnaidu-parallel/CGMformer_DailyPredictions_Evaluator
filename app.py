@@ -82,12 +82,22 @@ df = load_data(eval_date.strftime("%Y-%m-%d"), model_type)
 PRED_COLS = [f"pred_t{i}" for i in range(8)]
 TRUE_BEFORE = [f"before_meal_{i}" for i in range(4)]
 TRUE_POST = [f"post_meal_{i}" for i in range(8)]
-TRUE_COLS = TRUE_POST  # predictions correspond to post-meal values
+TRUE_COLS = TRUE_POST
+TIMES = np.array([15, 30, 45, 60, 75, 90, 105, 120], dtype=float)
 
 
 # ============================================================
-# Evaluation metrics (computed on the full dataset)
+# Shared helpers
 # ============================================================
+def compute_row_auc(seq):
+    """Compute AUC for a single 8-point sequence using shoelace."""
+    auc = 0.0
+    for seg in range(7):
+        dx = TIMES[seg + 1] - TIMES[seg]
+        auc += 0.5 * dx * abs(seq[seg] + seq[seg + 1])
+    return auc
+
+
 def compute_stats(df: pd.DataFrame) -> dict:
     pred = df[PRED_COLS].values
     true = df[TRUE_COLS].values
@@ -99,19 +109,16 @@ def compute_stats(df: pd.DataFrame) -> dict:
     peak_val_err = pred_peak_vals - true_peak_vals
     abs_peak_val_err = np.abs(peak_val_err)
 
-    peak_abs_thresholds = [10, 20, 30]
     peak_abs_pcts = {}
-    for t in peak_abs_thresholds:
+    for t in [10, 20, 30]:
         count = int((abs_peak_val_err <= t).sum())
         peak_abs_pcts[t] = (count, n)
 
-    # percentage error
     peak_pct_err = (
         np.abs(peak_val_err / np.where(true_peak_vals == 0, 1, true_peak_vals)) * 100
     )
-    peak_pct_thresholds = [10, 20, 30]
     peak_pct_pcts = {}
-    for t in peak_pct_thresholds:
+    for t in [10, 20, 30]:
         count = int((peak_pct_err <= t).sum())
         peak_pct_pcts[t] = (count, n)
 
@@ -126,7 +133,6 @@ def compute_stats(df: pd.DataFrame) -> dict:
         peak_idx_cum[d] = (count, n)
 
     # --- Recovery logic accuracy ---
-    # Recovery = value after peak drops below (peak + baseline) / 2
     recovery_correct = 0
     for i in range(n):
         true_baseline = true[i, 0]
@@ -150,14 +156,11 @@ def compute_stats(df: pd.DataFrame) -> dict:
         if true_recovered == pred_recovered:
             recovery_correct += 1
 
-    # --- AUC error (shoelace formula with actual time offsets) ---
-    # Shoelace for trapezoid (x1,0),(x2,0),(x2,y2),(x1,y1) simplifies to:
-    # 0.5 * |x2*(y1+y2) - x1*(y1+y2)| = 0.5 * (x2-x1) * |y1+y2|
-    times = np.array([15, 30, 45, 60, 75, 90, 105, 120], dtype=float)
+    # --- AUC error ---
     true_auc = np.zeros(n)
     pred_auc = np.zeros(n)
     for seg in range(7):
-        dx = times[seg + 1] - times[seg]
+        dx = TIMES[seg + 1] - TIMES[seg]
         true_auc += 0.5 * dx * np.abs(true[:, seg] + true[:, seg + 1])
         pred_auc += 0.5 * dx * np.abs(pred[:, seg] + pred[:, seg + 1])
 
@@ -165,9 +168,8 @@ def compute_stats(df: pd.DataFrame) -> dict:
     auc_mae = float(auc_abs_err.mean())
 
     auc_pct_err = np.where(true_auc != 0, (auc_abs_err / true_auc) * 100, 0)
-    auc_pct_thresholds = [5, 10, 15, 20, 30]
     auc_pct_pcts = {}
-    for t in auc_pct_thresholds:
+    for t in [5, 10, 15, 20, 30]:
         count = int((auc_pct_err <= t).sum())
         auc_pct_pcts[t] = (count, n)
 
@@ -180,26 +182,6 @@ def compute_stats(df: pd.DataFrame) -> dict:
         "auc_mae": auc_mae,
         "auc_pct": auc_pct_pcts,
     }
-
-
-stats = compute_stats(df)
-
-# ============================================================
-# Display summary
-# ============================================================
-st.header(f"Evaluation Summary — {model_type} | {eval_date.strftime('%Y-%m-%d')}")
-
-total = stats["n"]
-rc, rc_n = stats["recovery"]
-
-# --- Top-level metric cards ---
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Total Samples", f"{total}")
-m2.metric("Peak ±20%", f"{stats['peak_pct'][20][0]/total*100:.1f}%")
-m3.metric("Recovery Accuracy", f"{rc/rc_n*100:.1f}%")
-m4.metric("AUC MAE", f"{stats['auc_mae']:.0f} mg/dL·min")
-
-st.markdown("")
 
 
 def make_horizontal_bar_chart(labels, values, title, color="#636EFA"):
@@ -228,146 +210,99 @@ def make_horizontal_bar_chart(labels, values, title, color="#636EFA"):
     return fig
 
 
-col1, col2 = st.columns(2)
+def build_meal_table(user_df: pd.DataFrame) -> pd.DataFrame:
+    """Build a summary table with per-meal metrics for a user."""
+    rows = []
+    for _, r in user_df.iterrows():
+        true_seq = r[TRUE_COLS].values.astype(float)
+        pred_seq = r[PRED_COLS].values.astype(float)
+        errors = pred_seq - true_seq
 
-with col1:
-    labels = [f"±{t} mg/dL" for t in stats["peak_abs"]]
-    vals = [c / n * 100 for c, n in stats["peak_abs"].values()]
-    st.plotly_chart(
-        make_horizontal_bar_chart(
-            labels, vals, "Peak Value Error (Absolute)", "#4C9BE8"
-        ),
-        width="stretch",
-    )
+        true_peak = float(true_seq.max())
+        pred_peak = float(pred_seq.max())
+        peak_err_pct = abs(true_peak - pred_peak) / true_peak * 100 if true_peak != 0 else 0
 
-    labels = [f"±{t}%" for t in stats["peak_pct"]]
-    vals = [c / n * 100 for c, n in stats["peak_pct"].values()]
-    st.plotly_chart(
-        make_horizontal_bar_chart(
-            labels, vals, "Peak Value Error (Percentage)", "#4C9BE8"
-        ),
-        width="stretch",
-    )
+        true_auc = compute_row_auc(true_seq)
+        pred_auc = compute_row_auc(pred_seq)
+        auc_err_pct = abs(true_auc - pred_auc) / true_auc * 100 if true_auc != 0 else 0
 
-with col2:
-    labels = [
-        f"Exact" if d == 0 else f"≤ {d} step{'s' if d > 1 else ''}"
-        for d in stats["peak_idx"]
-    ]
-    vals = [c / n * 100 for c, n in stats["peak_idx"].values()]
-    st.plotly_chart(
-        make_horizontal_bar_chart(
-            labels, vals, "Peak Index Error (Cumulative)", "#7C6FD4"
-        ),
-        width="stretch",
-    )
-
-    labels = [f"±{t}%" for t in stats["auc_pct"]]
-    vals = [c / n * 100 for c, n in stats["auc_pct"].values()]
-    st.plotly_chart(
-        make_horizontal_bar_chart(labels, vals, "AUC Error Thresholds", "#E8834C"),
-        width="stretch",
-    )
+        rows.append({
+            "Meal": r["meal_name"],
+            "Slot": r["meal_slot"],
+            "Timestamp": r["meal_timestamp"],
+            "Peak True": round(true_peak, 1),
+            "Peak Pred": round(pred_peak, 1),
+            "Peak Err %": round(peak_err_pct, 1),
+            "AUC True": round(true_auc, 0),
+            "AUC Pred": round(pred_auc, 0),
+            "AUC Err %": round(auc_err_pct, 1),
+            "MAE": round(float(np.mean(np.abs(errors))), 2),
+            "RMSE": round(float(np.sqrt(np.mean(errors ** 2))), 2),
+        })
+    return pd.DataFrame(rows)
 
 
-# ============================================================
-# Per-user / per-meal exploration
-# ============================================================
-st.markdown("---")
-st.header("Individual Meal Analysis")
-
-users = sorted(df["user_id"].unique())
-selected_user = st.selectbox("Select User", users, format_func=lambda x: str(x))
-
-user_df = df[df["user_id"] == selected_user]
-
-# Build meal options: meal_slot + meal_name + sample_index for uniqueness
-meal_options = user_df.apply(
-    lambda r: f"{r['meal_slot']} — {r['meal_name']}", axis=1
-).tolist()
-selected_meal_label = st.selectbox("Select Meal", meal_options)
-
-if selected_meal_label:
-    meal_idx = meal_options.index(selected_meal_label)
-    row = user_df.iloc[meal_idx]
-
-    # Build time-series
+def render_meal_chart(row):
+    """Render the glucose response chart for a single meal row."""
     before_vals = row[TRUE_BEFORE].values.astype(float)
     true_post_vals = row[TRUE_COLS].values.astype(float)
     pred_vals = row[PRED_COLS].values.astype(float)
 
     true_full = np.concatenate([before_vals, true_post_vals])
-    # For predicted, we only have post-meal predictions; pad before-meal with NaN
     pred_full = np.concatenate([np.full(len(before_vals), np.nan), pred_vals])
 
     n_before = len(before_vals)
-    n_total = len(true_full)
     labels = [f"t-{n_before - i}" for i in range(n_before)] + [
         f"t{i}" for i in range(len(true_post_vals))
     ]
 
-    # --- Plot ---
     fig = go.Figure()
 
-    # Before-meal shading (up to and including the meal point t-1)
+    # Before-meal shading
     fig.add_vrect(
         x0=-0.5, x1=n_before - 1, fillcolor="rgba(200,200,200,0.2)", line_width=0
     )
-
-    # Meal line at t-1 (the last before-meal point = meal time)
     fig.add_vline(
         x=n_before - 1, line_dash="dot", line_color="purple", annotation_text="Meal"
     )
 
-    # True line
     fig.add_trace(
         go.Scatter(
-            x=labels,
-            y=true_full,
-            mode="lines+markers",
-            name="True",
-            line=dict(color="#2ecc71", width=2),
+            x=labels, y=true_full, mode="lines+markers",
+            name="True", line=dict(color="#2ecc71", width=2),
             marker=dict(size=8, symbol="circle"),
         )
     )
-
-    # Predicted line
     fig.add_trace(
         go.Scatter(
-            x=labels,
-            y=pred_full,
-            mode="lines+markers",
-            name="Predicted",
-            line=dict(color="#e74c3c", width=2, dash="dash"),
+            x=labels, y=pred_full, mode="lines+markers",
+            name="Predicted", line=dict(color="#e74c3c", width=2, dash="dash"),
             marker=dict(size=8, symbol="square"),
         )
     )
 
-    # Error shading between true and predicted (post-meal region only)
+    # Error shading
     post_labels = labels[n_before:]
     fig.add_trace(
         go.Scatter(
             x=post_labels + post_labels[::-1],
             y=list(true_post_vals) + list(pred_vals[::-1]),
-            fill="toself",
-            fillcolor="rgba(173,216,230,0.3)",
-            line=dict(width=0),
-            showlegend=False,
-            hoverinfo="skip",
+            fill="toself", fillcolor="rgba(173,216,230,0.3)",
+            line=dict(width=0), showlegend=False, hoverinfo="skip",
         )
     )
 
-    # Per-sample metrics
     errors = pred_vals - true_post_vals
     mae = float(np.mean(np.abs(errors)))
-    rmse = float(np.sqrt(np.mean(errors**2)))
+    rmse = float(np.sqrt(np.mean(errors ** 2)))
     me = float(np.mean(errors))
 
     fig.update_layout(
         title=dict(
             text=(
                 f"Glucose Response: Before & After Meal<br>"
-                f"<sup>Fold: {int(row['fold'])} | Split: {row['split']} | Sample Index: {int(row['sample_index'])}</sup>"
+                f"<sup>Fold: {int(row['fold'])} | Split: {row['split']} | "
+                f"Sample Index: {int(row['sample_index'])}</sup>"
             )
         ),
         xaxis_title="Time Point (relative to meal)",
@@ -376,17 +311,11 @@ if selected_meal_label:
         height=500,
         annotations=[
             dict(
-                xref="paper",
-                yref="paper",
-                x=0.98,
-                y=0.02,
-                xanchor="right",
-                yanchor="bottom",
+                xref="paper", yref="paper", x=0.98, y=0.02,
+                xanchor="right", yanchor="bottom",
                 text=f"MAE: {mae:.2f}<br>RMSE: {rmse:.2f}<br>Mean Error: {me:.2f}",
                 showarrow=False,
-                bordercolor="#555",
-                borderwidth=1,
-                borderpad=6,
+                bordercolor="#555", borderwidth=1, borderpad=6,
                 bgcolor="rgba(255,255,255,0.95)",
                 font=dict(family="monospace", size=13, color="#222"),
             )
@@ -395,12 +324,106 @@ if selected_meal_label:
 
     st.plotly_chart(fig, width="stretch")
 
-    # Meal metadata
     with st.expander("Meal Details"):
         st.write(f"**Meal:** {row['meal_name']}")
         st.write(f"**Slot:** {row['meal_slot']}")
         st.write(f"**Timestamp:** {row['meal_timestamp']}")
         st.write(f"**Calories:** {row['calories']:.1f}")
         st.write(
-            f"**Carbs:** {row['carbohydrates']:.1f}g | Fat: {row['fat']:.1f}g | Protein: {row['protein']:.1f}g | Fibre: {row['fibre']:.1f}g"
+            f"**Carbs:** {row['carbohydrates']:.1f}g | "
+            f"Fat: {row['fat']:.1f}g | "
+            f"Protein: {row['protein']:.1f}g | "
+            f"Fibre: {row['fibre']:.1f}g"
         )
+
+
+# ============================================================
+# Tabs
+# ============================================================
+tab_day, tab_individual = st.tabs(["Day Level Analysis", "Individual Meal Analysis"])
+
+# ============================================================
+# Tab 1: Day Level Analysis
+# ============================================================
+with tab_day:
+    stats = compute_stats(df)
+    total = stats["n"]
+    rc, rc_n = stats["recovery"]
+
+    st.header(f"Evaluation Summary — {model_type} | {eval_date.strftime('%Y-%m-%d')}")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Total Samples", f"{total}")
+    m2.metric("Peak ±20%", f"{stats['peak_pct'][20][0]/total*100:.1f}%")
+    m3.metric("Recovery Accuracy", f"{rc/rc_n*100:.1f}%")
+    m4.metric("AUC MAE", f"{stats['auc_mae']:.0f} mg/dL·min")
+
+    st.markdown("")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        labels = [f"±{t} mg/dL" for t in stats["peak_abs"]]
+        vals = [c / n * 100 for c, n in stats["peak_abs"].values()]
+        st.plotly_chart(
+            make_horizontal_bar_chart(labels, vals, "Peak Value Error (Absolute)", "#4C9BE8"),
+            width="stretch",
+        )
+
+        labels = [f"±{t}%" for t in stats["peak_pct"]]
+        vals = [c / n * 100 for c, n in stats["peak_pct"].values()]
+        st.plotly_chart(
+            make_horizontal_bar_chart(labels, vals, "Peak Value Error (Percentage)", "#4C9BE8"),
+            width="stretch",
+        )
+
+    with col2:
+        labels = [
+            "Exact" if d == 0 else f"≤ {d} step{'s' if d > 1 else ''}"
+            for d in stats["peak_idx"]
+        ]
+        vals = [c / n * 100 for c, n in stats["peak_idx"].values()]
+        st.plotly_chart(
+            make_horizontal_bar_chart(labels, vals, "Peak Index Error (Cumulative)", "#7C6FD4"),
+            width="stretch",
+        )
+
+        labels = [f"±{t}%" for t in stats["auc_pct"]]
+        vals = [c / n * 100 for c, n in stats["auc_pct"].values()]
+        st.plotly_chart(
+            make_horizontal_bar_chart(labels, vals, "AUC Error Thresholds", "#E8834C"),
+            width="stretch",
+        )
+
+# ============================================================
+# Tab 2: Individual Meal Analysis
+# ============================================================
+with tab_individual:
+    st.header("Individual Meal Analysis")
+
+    users = sorted(df["user_id"].unique())
+    selected_user = st.selectbox("Select User", users, format_func=lambda x: str(x))
+
+    user_df = df[df["user_id"] == selected_user].reset_index(drop=True)
+
+    # Build and display summary table
+    meal_table = build_meal_table(user_df)
+
+    st.subheader(f"Meals for user {selected_user}")
+    event = st.dataframe(
+        meal_table,
+        use_container_width=True,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+    )
+
+    # Render chart when a row is selected
+    selected_rows = event.selection.rows
+    if selected_rows:
+        row_idx = selected_rows[0]
+        row = user_df.iloc[row_idx]
+        st.markdown("---")
+        render_meal_chart(row)
+    else:
+        st.caption("Click a row above to view the glucose response chart.")
