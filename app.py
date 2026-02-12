@@ -15,6 +15,7 @@ st.set_page_config(page_title="Glucose Prediction Evaluator", layout="wide")
 # --- GCP setup ---
 GCP_BUCKET = os.getenv("GCP_BUCKET", "gl-predictor-data")
 
+
 @st.cache_resource
 def get_storage_client():
     private_key = os.getenv("GOOGLE_PREDICTOR_PROJECT_PRIVATE_KEY", "")
@@ -36,6 +37,7 @@ def get_storage_client():
         return storage.Client(credentials=credentials, project=info["project_id"])
     return storage.Client()
 
+
 # --- Sidebar controls ---
 st.sidebar.header("Controls")
 
@@ -49,9 +51,10 @@ model_type = st.sidebar.radio("Model", ["Post CGM", "During CGM"])
 
 # --- Load data ---
 BLOB_NAMES = {
-    "Post CGM": "post_cgm_predictions.csv",
-    "During CGM": "during_cgm_predictions.csv",
+    "Post CGM": "post_cgm_evals.csv",
+    "During CGM": "during_cgm_evals.csv",
 }
+
 
 @st.cache_data(ttl=600)
 def load_data(date_str: str, model: str) -> pd.DataFrame:
@@ -65,7 +68,9 @@ def load_data(date_str: str, model: str) -> pd.DataFrame:
         return pd.read_csv(io.BytesIO(csv_data))
     except Exception as e:
         if "404" in str(e) or "No such object" in str(e):
-            st.warning(f"No data available for **{date_str}** ({model}). Try selecting a different date.")
+            st.warning(
+                f"No data available for **{date_str}** ({model}). Try selecting a different date."
+            )
         else:
             st.error(f"Error loading data: {e}")
         st.stop()
@@ -101,7 +106,9 @@ def compute_stats(df: pd.DataFrame) -> dict:
         peak_abs_pcts[t] = (count, n)
 
     # percentage error
-    peak_pct_err = np.abs(peak_val_err / np.where(true_peak_vals == 0, 1, true_peak_vals)) * 100
+    peak_pct_err = (
+        np.abs(peak_val_err / np.where(true_peak_vals == 0, 1, true_peak_vals)) * 100
+    )
     peak_pct_thresholds = [10, 20, 30]
     peak_pct_pcts = {}
     for t in peak_pct_thresholds:
@@ -127,7 +134,7 @@ def compute_stats(df: pd.DataFrame) -> dict:
         true_peak_i = true_peak_idx[i]
         true_thresh = (true_peak_val + true_baseline) / 2
         if true_peak_i < 7:
-            true_recovered = np.any(true[i, true_peak_i + 1:] < true_thresh)
+            true_recovered = np.any(true[i, true_peak_i + 1 :] < true_thresh)
         else:
             true_recovered = False
 
@@ -136,7 +143,7 @@ def compute_stats(df: pd.DataFrame) -> dict:
         pred_peak_i = pred_peak_idx[i]
         pred_thresh = (pred_peak_val + pred_baseline) / 2
         if pred_peak_i < 7:
-            pred_recovered = np.any(pred[i, pred_peak_i + 1:] < pred_thresh)
+            pred_recovered = np.any(pred[i, pred_peak_i + 1 :] < pred_thresh)
         else:
             pred_recovered = False
 
@@ -198,12 +205,18 @@ st.markdown("")
 def make_horizontal_bar_chart(labels, values, title, color="#636EFA"):
     """Create a compact horizontal bar chart with percentages."""
     fig = go.Figure()
-    fig.add_trace(go.Bar(
-        y=labels, x=values, orientation="h",
-        marker_color=color, marker_cornerradius=4,
-        text=[f"{v:.1f}%" for v in values],
-        textposition="outside", textfont=dict(size=13),
-    ))
+    fig.add_trace(
+        go.Bar(
+            y=labels,
+            x=values,
+            orientation="h",
+            marker_color=color,
+            marker_cornerradius=4,
+            text=[f"{v:.1f}%" for v in values],
+            textposition="outside",
+            textfont=dict(size=13),
+        )
+    )
     fig.update_layout(
         title=dict(text=title, font=dict(size=16)),
         xaxis=dict(range=[0, 105], showgrid=False, showticklabels=False),
@@ -220,20 +233,41 @@ col1, col2 = st.columns(2)
 with col1:
     labels = [f"±{t} mg/dL" for t in stats["peak_abs"]]
     vals = [c / n * 100 for c, n in stats["peak_abs"].values()]
-    st.plotly_chart(make_horizontal_bar_chart(labels, vals, "Peak Value Error (Absolute)", "#4C9BE8"), width="stretch")
+    st.plotly_chart(
+        make_horizontal_bar_chart(
+            labels, vals, "Peak Value Error (Absolute)", "#4C9BE8"
+        ),
+        width="stretch",
+    )
 
     labels = [f"±{t}%" for t in stats["peak_pct"]]
     vals = [c / n * 100 for c, n in stats["peak_pct"].values()]
-    st.plotly_chart(make_horizontal_bar_chart(labels, vals, "Peak Value Error (Percentage)", "#4C9BE8"), width="stretch")
+    st.plotly_chart(
+        make_horizontal_bar_chart(
+            labels, vals, "Peak Value Error (Percentage)", "#4C9BE8"
+        ),
+        width="stretch",
+    )
 
 with col2:
-    labels = [f"Exact" if d == 0 else f"≤ {d} step{'s' if d > 1 else ''}" for d in stats["peak_idx"]]
+    labels = [
+        f"Exact" if d == 0 else f"≤ {d} step{'s' if d > 1 else ''}"
+        for d in stats["peak_idx"]
+    ]
     vals = [c / n * 100 for c, n in stats["peak_idx"].values()]
-    st.plotly_chart(make_horizontal_bar_chart(labels, vals, "Peak Index Error (Cumulative)", "#7C6FD4"), width="stretch")
+    st.plotly_chart(
+        make_horizontal_bar_chart(
+            labels, vals, "Peak Index Error (Cumulative)", "#7C6FD4"
+        ),
+        width="stretch",
+    )
 
     labels = [f"±{t}%" for t in stats["auc_pct"]]
     vals = [c / n * 100 for c, n in stats["auc_pct"].values()]
-    st.plotly_chart(make_horizontal_bar_chart(labels, vals, "AUC Error Thresholds", "#E8834C"), width="stretch")
+    st.plotly_chart(
+        make_horizontal_bar_chart(labels, vals, "AUC Error Thresholds", "#E8834C"),
+        width="stretch",
+    )
 
 
 # ============================================================
@@ -268,62 +302,91 @@ if selected_meal_label:
 
     n_before = len(before_vals)
     n_total = len(true_full)
-    labels = [f"t-{n_before - i}" for i in range(n_before)] + [f"t{i}" for i in range(len(true_post_vals))]
+    labels = [f"t-{n_before - i}" for i in range(n_before)] + [
+        f"t{i}" for i in range(len(true_post_vals))
+    ]
 
     # --- Plot ---
     fig = go.Figure()
 
     # Before-meal shading (up to and including the meal point t-1)
-    fig.add_vrect(x0=-0.5, x1=n_before - 1, fillcolor="rgba(200,200,200,0.2)", line_width=0)
+    fig.add_vrect(
+        x0=-0.5, x1=n_before - 1, fillcolor="rgba(200,200,200,0.2)", line_width=0
+    )
 
     # Meal line at t-1 (the last before-meal point = meal time)
-    fig.add_vline(x=n_before - 1, line_dash="dot", line_color="purple", annotation_text="Meal")
+    fig.add_vline(
+        x=n_before - 1, line_dash="dot", line_color="purple", annotation_text="Meal"
+    )
 
     # True line
-    fig.add_trace(go.Scatter(
-        x=labels, y=true_full, mode="lines+markers",
-        name="True", line=dict(color="#2ecc71", width=2),
-        marker=dict(size=8, symbol="circle"),
-    ))
+    fig.add_trace(
+        go.Scatter(
+            x=labels,
+            y=true_full,
+            mode="lines+markers",
+            name="True",
+            line=dict(color="#2ecc71", width=2),
+            marker=dict(size=8, symbol="circle"),
+        )
+    )
 
     # Predicted line
-    fig.add_trace(go.Scatter(
-        x=labels, y=pred_full, mode="lines+markers",
-        name="Predicted", line=dict(color="#e74c3c", width=2, dash="dash"),
-        marker=dict(size=8, symbol="square"),
-    ))
+    fig.add_trace(
+        go.Scatter(
+            x=labels,
+            y=pred_full,
+            mode="lines+markers",
+            name="Predicted",
+            line=dict(color="#e74c3c", width=2, dash="dash"),
+            marker=dict(size=8, symbol="square"),
+        )
+    )
 
     # Error shading between true and predicted (post-meal region only)
     post_labels = labels[n_before:]
-    fig.add_trace(go.Scatter(
-        x=post_labels + post_labels[::-1],
-        y=list(true_post_vals) + list(pred_vals[::-1]),
-        fill="toself", fillcolor="rgba(173,216,230,0.3)",
-        line=dict(width=0), showlegend=False, hoverinfo="skip",
-    ))
+    fig.add_trace(
+        go.Scatter(
+            x=post_labels + post_labels[::-1],
+            y=list(true_post_vals) + list(pred_vals[::-1]),
+            fill="toself",
+            fillcolor="rgba(173,216,230,0.3)",
+            line=dict(width=0),
+            showlegend=False,
+            hoverinfo="skip",
+        )
+    )
 
     # Per-sample metrics
     errors = pred_vals - true_post_vals
     mae = float(np.mean(np.abs(errors)))
-    rmse = float(np.sqrt(np.mean(errors ** 2)))
+    rmse = float(np.sqrt(np.mean(errors**2)))
     me = float(np.mean(errors))
 
     fig.update_layout(
-        title=dict(text=(
-            f"Glucose Response: Before & After Meal<br>"
-            f"<sup>Fold: {int(row['fold'])} | Split: {row['split']} | Sample Index: {int(row['sample_index'])}</sup>"
-        )),
+        title=dict(
+            text=(
+                f"Glucose Response: Before & After Meal<br>"
+                f"<sup>Fold: {int(row['fold'])} | Split: {row['split']} | Sample Index: {int(row['sample_index'])}</sup>"
+            )
+        ),
         xaxis_title="Time Point (relative to meal)",
         yaxis_title="Glucose Value (mg/dL)",
         legend=dict(x=0.01, y=0.99),
         height=500,
         annotations=[
             dict(
-                xref="paper", yref="paper", x=0.98, y=0.02,
-                xanchor="right", yanchor="bottom",
+                xref="paper",
+                yref="paper",
+                x=0.98,
+                y=0.02,
+                xanchor="right",
+                yanchor="bottom",
                 text=f"MAE: {mae:.2f}<br>RMSE: {rmse:.2f}<br>Mean Error: {me:.2f}",
                 showarrow=False,
-                bordercolor="#555", borderwidth=1, borderpad=6,
+                bordercolor="#555",
+                borderwidth=1,
+                borderpad=6,
                 bgcolor="rgba(255,255,255,0.95)",
                 font=dict(family="monospace", size=13, color="#222"),
             )
@@ -338,4 +401,6 @@ if selected_meal_label:
         st.write(f"**Slot:** {row['meal_slot']}")
         st.write(f"**Timestamp:** {row['meal_timestamp']}")
         st.write(f"**Calories:** {row['calories']:.1f}")
-        st.write(f"**Carbs:** {row['carbohydrates']:.1f}g | Fat: {row['fat']:.1f}g | Protein: {row['protein']:.1f}g | Fibre: {row['fibre']:.1f}g")
+        st.write(
+            f"**Carbs:** {row['carbohydrates']:.1f}g | Fat: {row['fat']:.1f}g | Protein: {row['protein']:.1f}g | Fibre: {row['fibre']:.1f}g"
+        )
